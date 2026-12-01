@@ -541,6 +541,13 @@ through it. The full one takes longer, and returns to the title menu.
   time. Extracted preview audio lives beside it in `previews/`.
 - **Zip layout:** packs are unzipped to `/Songs` as-is. StepmaniaOnline packs
   contain a single top-level pack folder, which becomes the group folder.
+- **Packs that only partly unzip:** some older pack zips store a file name in
+  an old DOS text encoding that Windows won't accept, and the engine stops
+  unzipping at the first such file. The browser then checks which songs made
+  it, by the zip's own file list: if every song did, the pack is installed
+  with a note that some extra files couldn't be saved; if only some did, it
+  says how many; if none did, the download fails as before. In The Groove
+  Redux 2's bonus charts are the known case.
 - The pack list/detail data comes from stepmaniaonline.net's public endpoints;
   if the site changes its markup the detail view may show less information.
 - **Charter recency index:** a walk back through the dated pack list (about

@@ -1,10 +1,10 @@
 {
-  "version": "0.16",
-  "notes": "Chart previews now draw holds and rolls whole, in your own noteskin: the body runs down to its tail, and a held arrow stays lit on its receptor until it lets go. Rip Packs: every booster pack you keep joins one series, Content Browser Booster Packs, so sorting the music wheel by series keeps them all in one folder.",
+  "version": "0.17",
+  "notes": "A pack whose download holds a few files Windows can't save (In The Groove Redux 2's bonus charts, for one) no longer says it couldn't be installed when its songs all made it in. It's installed, with a note that some extra files couldn't be saved, or how many of its songs are in when some are missing, and it offers the song reload as usual.",
   "module": {
-    "url": "https://github.com/GRosewood/itgmania-content-browser/releases/download/v0.16/itgmania-content-browser-module-0.16.zip",
-    "sha256": "d85c5be20bdcb82839084eb5a62341d6799f00a4d8a8c08f48c639c55fea8c95",
-    "bytes": 399957
+    "url": "https://github.com/GRosewood/itgmania-content-browser/releases/download/v0.17/itgmania-content-browser-module-0.17.zip",
+    "sha256": "1e67f6d25a2b45a609938fe0c7f7b0f938fb9837e7d5974ac5004ea2fb0b0e28",
+    "bytes": 402655
   },
   "minHelper": "0.5"
 }

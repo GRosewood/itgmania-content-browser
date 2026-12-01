@@ -122,6 +122,197 @@ function DL.Gate(pack, song)
 	return false, lib
 end
 
+-- ------------------------------------------------- a pack that partly unpacked
+--
+-- The engine's Unzip writes a pack's files in the order the zip stores them,
+-- stops at the first one it cannot write, and calls the whole pack a failure,
+-- though everything stored before that file is on disk by then and stays
+-- there. Some pack zips were made with file names in an old DOS text encoding,
+-- which the engine reads as UTF-8, and Windows will not make a folder with
+-- such a name. In The Groove Redux 2 stopped that way on a superscript 2 in
+-- the name of one of its bonus chart folders, 80 entries from the end, with
+-- all 134 songs already in; and the browser said it couldn't be installed.
+--
+-- So when Unzip says no, this finds out what landed. A folder listing cannot
+-- say: the game keeps each listing for thirty seconds without adding the
+-- folders an unzip makes, and the unzip itself has the pack folder listed
+-- before its first song folder exists. The zip's own index can say, and a
+-- file opened by name comes straight off the disk, listing or not.
+
+-- RageFile:Seek takes an int, and Unzip reads a zip through the same call,
+-- so a zip this big could not have been unpacked at all.
+local ZIP_MOST = 2147483646
+
+-- The files in the open zip f, in stored order, as { name, bytes } with each
+-- name exactly as stored; folders are left out. nil when it is not a zip
+-- this can read.
+local function ReadZipIndex(f)
+	-- Lua is handed what RageFile reads as a string that ends at the first
+	-- zero byte, and a zip's numbers are full of them; so a number is read a
+	-- byte at a time, and an empty byte is a zero.
+	local function Number(at, n)
+		if at then f:Seek(at) end
+		local value, scale = 0, 1
+		for _ = 1, n do
+			local s = f:ReadBytes(1)
+			if s ~= "" then value = value + s:byte() * scale end
+			scale = scale * 256
+		end
+		return value
+	end
+	-- whether there is a byte at offset n
+	local function Has(n)
+		f:Seek(n)
+		f:ReadBytes(1)
+		return not f:AtEOF()
+	end
+
+	-- where the file ends, to the byte: gallop up from the start, then halve
+	local lo, hi = 0, 1
+	while Has(hi) do
+		if hi >= ZIP_MOST then return nil end
+		lo, hi = hi + 1, math.min(hi * 2, ZIP_MOST)
+	end
+	while lo < hi do
+		local mid = math.floor((lo + hi) / 2)
+		if Has(mid) then lo = mid + 1 else hi = mid end
+	end
+	local size = lo
+	if size < 22 then return nil end
+
+	-- The record that ends a zip says where its index is. It is the last 22
+	-- bytes unless the zip carries a comment after it, and then it is the one
+	-- whose comment runs exactly to the end.
+	local tail = size - 22
+	f:Seek(tail)
+	if f:ReadBytes(4) ~= "PK\5\6" then
+		local from, seen, window = math.max(0, size - 22 - 65535), {}, ""
+		f:Seek(from)
+		for at = from, size - 19 do
+			local s = f:ReadBytes(1)
+			window = (window .. ((s ~= "") and s or "\0")):sub(-4)
+			if window == "PK\5\6" then seen[#seen+1] = at - 3 end
+		end
+		tail = nil
+		for i = #seen, 1, -1 do
+			if seen[i] + 22 + Number(seen[i] + 20, 2) == size then
+				tail = seen[i]
+				break
+			end
+		end
+		if not tail then return nil end
+	end
+	local count = Number(tail + 10, 2)
+	local length = Number(tail + 12, 4)
+	local start = Number(tail + 16, 4)
+	-- a zip64 archive keeps the real numbers in a record of their own
+	if count == 0xFFFF or length == 0xFFFFFFFF or start == 0xFFFFFFFF then
+		if tail < 20 then return nil end
+		f:Seek(tail - 20)
+		if f:ReadBytes(4) ~= "PK\6\7" then return nil end
+		local record = Number(tail - 12, 8)
+		f:Seek(record)
+		if f:ReadBytes(4) ~= "PK\6\6" then return nil end
+		count = Number(record + 32, 8)
+		length = Number(record + 40, 8)
+		start = Number(record + 48, 8)
+	end
+	if start + length > size then return nil end
+
+	-- Each entry is 46 bytes, then its name, extra fields and comment. A
+	-- folder is a name ending in a slash or an entry marked as a folder,
+	-- which is how the engine's unzip tells them apart too.
+	local files = {}
+	f:Seek(start)
+	for _ = 1, count do
+		if f:ReadBytes(4) ~= "PK\1\2" then return nil end
+		f:ReadBytes(20)                 -- versions, flags, method, time, crc, packed size
+		local bytes = Number(nil, 4)    -- its size unpacked
+		local nameLength = Number(nil, 2)
+		local more = Number(nil, 2) + Number(nil, 2)   -- extra fields, comment
+		f:ReadBytes(4)                  -- disk, internal attributes
+		local attributes = Number(nil, 4)
+		f:ReadBytes(4)                  -- where its data starts
+		local name = f:ReadBytes(nameLength)
+		if more > 0 then f:ReadBytes(more) end
+		local folder = name:sub(-1) == "/" or math.floor(attributes / 16) % 2 == 1
+		if not folder then files[#files+1] = { name = name, bytes = bytes } end
+	end
+	return files
+end
+
+-- The zip at path's files, as ReadZipIndex has them, or nil.
+local function ZipIndex(path)
+	local f = RageFileUtil:CreateRageFile()
+	if not f:Open(path, RAGEFILE_READ) then
+		f:destroy()
+		return nil
+	end
+	local ok, files = pcall(ReadZipIndex, f)
+	f:Close()
+	f:destroy()
+	return ok and files or nil
+end
+
+-- Whether a file of the zip is on disk at path as the zip has it: there, and
+-- holding something if the zip's copy does. (Removing a pack in the browser
+-- empties its files and leaves them where they were.)
+local function OnDisk(path, bytes)
+	local f = RageFileUtil:CreateRageFile()
+	local there = f:Open(path, RAGEFILE_READ)
+	if there then
+		if bytes > 0 then
+			f:ReadBytes(1)
+			there = not f:AtEOF()
+		end
+		f:Close()
+	end
+	f:destroy()
+	return there
+end
+
+local SIMFILE = { ssc = true, sm = true, sma = true, dwi = true }
+
+-- How many of the songs in the zip at zip are wholly on disk under into, and
+-- how many songs it has. A song is a folder one down from the pack's with a
+-- simfile in it, and it is wholly there when every file under it is. nil when
+-- the zip's index cannot be read.
+local function SongsLanded(zip, into)
+	local files = ZipIndex(zip)
+	if not files then return nil end
+	local songs, order = {}, {}
+	for file in ivalues(files) do
+		local song, rest = file.name:match("^([^/]+/[^/]+)/(.+)$")
+		if song then
+			local s = songs[song]
+			if not s then
+				s = { files = {} }
+				songs[song] = s
+				order[#order+1] = song
+			end
+			s.files[#s.files+1] = file
+			local ext = rest:match("^[^/]+%.(%w+)$")
+			if ext and SIMFILE[ext:lower()] then s.simfile = true end
+		end
+	end
+	local landed, total = 0, 0
+	for song in ivalues(order) do
+		local s = songs[song]
+		if s.simfile then
+			total = total + 1
+			local whole = true
+			for file in ivalues(s.files) do
+				if not OnDisk(into .. file.name, file.bytes) then
+					whole = false
+					break
+				end
+			end
+			if whole then landed = landed + 1 end
+		end
+	end
+	return landed, total
+end
+
 -- Download and unpack through the engine, into whichever song folder it
 -- decides on (see above). DL.Gate has already asked, when that is not the
 -- player's library.
@@ -172,10 +363,35 @@ local function EngineDownload(pack, dl)
 		-- large packs.  This must happen inside onResponse because the
 		-- engine deletes the downloaded file when this callback returns.
 		dl.status = "installing"
-		if FILEMAN:Unzip("/Downloads/" .. zipfile, "/Songs/", 0) then
+		local zip = "/Downloads/" .. zipfile
+		local unpacked = FILEMAN:Unzip(zip, "/Songs/", 0)
+		-- a pack Unzip gave up on partway is installed if its songs made it
+		local landed, total
+		if not unpacked then
+			landed, total = SongsLanded(zip, "/Songs/")
+			Trace("[Content Browser] " .. pack.name .. " stopped unpacking partway: "
+				.. (landed and (landed .. " of " .. total .. " songs are in")
+					or "its file list couldn't be read"))
+		end
+		if unpacked or (landed or 0) > 0 then
 			local groups = {}
 			for dir in ivalues(FILEMAN:GetDirListing("/Songs/", true, false)) do
 				if not before[dir] then groups[#groups+1] = dir end
+			end
+			-- What a partial install says, on the pack's page and as it lands.
+			-- The files left out of a pack whose every song is in sit outside
+			-- its song folders: in the pack this was written for, bonus charts
+			-- the game could not have played from where they sit anyway.
+			if not unpacked then
+				if landed < total then
+					dl.shortfall = "installed " .. landed .. " of its " .. total .. " songs"
+					dl.note = "Installed " .. landed .. " of " .. total .. " songs from "
+						.. pack.name .. " - reload songs when you leave to play them"
+				else
+					dl.shortfall = "installed, but some extra files couldn't be saved"
+					dl.note = "Installed " .. pack.name .. ", but some extra files couldn't"
+						.. " be saved - reload songs when you leave to play it"
+				end
 			end
 			-- a pack downloaded again lands in the folder its deletion emptied
 			KeepNote("/Songs/" .. pack.name .. "/")
@@ -193,7 +409,8 @@ local function EngineDownload(pack, dl)
 			state.autoSync[NormalizeName(pack.name)] =
 				(pack.date ~= nil and pack.date ~= "") and pack.date or "installed"
 			if not state.open then
-				SCREENMAN:SystemMessage("Pack installed: " .. pack.name .. " (reload songs to play)")
+				SCREENMAN:SystemMessage(dl.note
+					or ("Pack installed: " .. pack.name .. " (reload songs to play)"))
 			end
 		else
 			dl.status = "error"
@@ -361,7 +578,7 @@ function DL.Landed(key)
 		elseif dl.single then
 			Toast("Added " .. dl.name .. " - reload songs when you leave to play it")
 		else
-			Toast("Installed " .. dl.name .. " - reload songs when you leave to play it")
+			Toast(dl.note or ("Installed " .. dl.name .. " - reload songs when you leave to play it"))
 		end
 	end
 	Refresh()

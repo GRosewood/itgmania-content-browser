@@ -412,7 +412,10 @@ function CB.Screen.DetailPage(HIST_MAX_BARS)
 					text = "installing..."
 				elseif dl.status == "done" then
 					text = "installed"
-					if dl.groups and #dl.groups > 0 then
+					if dl.shortfall then
+						-- a pack that only partly unpacked says what it is short
+						text = dl.shortfall
+					elseif dl.groups and #dl.groups > 0 then
 						text = text .. ": " .. table.concat(dl.groups, ", ")
 					end
 					text = text .. (DownloadLoaded(dl) and "  (in your library)"
